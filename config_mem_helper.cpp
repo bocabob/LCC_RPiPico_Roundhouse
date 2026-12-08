@@ -18,6 +18,13 @@
 #include "src/utilities/mustangpeak_endian_helper.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <stddef.h>
+
+#if defined(EEPROM_APPENDED_ADDR)
+static_assert(EEPROM_APPENDED_ADDR > offsetof(config_mem_t, attributes) && EEPROM_APPENDED_ADDR < sizeof(config_mem_t),
+              "BoardSettings.h's EEPROM_APPENDED_ADDR: where this version's appended elements start, after the attributes");
+#endif
 
 #include "TTvariables.h"
 #include "Roundhouse.h"
@@ -194,18 +201,28 @@ void Load_application_defaults(openlcb_node_t *openlcb_node){
 
 }
 
-bool ConfigMemHelper_reset_and_write_default(openlcb_node_t *openlcb_node) {
+// Every default, into config. The default event IDs are numbered in this order (node ID << 16, then
+// 0, 1, 2 ...), so a setting appended later takes the numbers after the last one and moves none.
+static void _load_defaults(openlcb_node_t *openlcb_node, config_mem_t *config) {
 
   uint16_t consumer_index = 0;
   uint16_t producer_index = 128; // Start producer index at 128 to leave room for the 128 consumer events defined in the attributes for auto assignment of EventIDs to producers after the consumer EventIDs in the nodeid space
 
+  _load_defaults_node(openlcb_node, config, &consumer_index, &producer_index);
+  _load_defaults_reset_control(openlcb_node, config, &consumer_index, &producer_index);
+  _load_defaults_attributes(openlcb_node, config, &consumer_index, &producer_index);
+  _load_defaults_status(openlcb_node, config, &consumer_index, &producer_index);
+}
+
+bool ConfigMemHelper_reset_and_write_default(openlcb_node_t *openlcb_node) {
+
+  uint16_t consumer_index = 0;
+  uint16_t producer_index = 128;
+
   // Just write this to the NVM don't try to keep the RAM buffer in sync, it is as we want it and just want that image in NVM
   _direct_access = true;
 
-  _load_defaults_node(openlcb_node, &ConfigMemHelper_config_data, &consumer_index, &producer_index);
-  _load_defaults_reset_control(openlcb_node, &ConfigMemHelper_config_data, &consumer_index, &producer_index);
-  _load_defaults_attributes(openlcb_node, &ConfigMemHelper_config_data, &consumer_index, &producer_index);
-  _load_defaults_status(openlcb_node, &ConfigMemHelper_config_data, &consumer_index, &producer_index);
+  _load_defaults(openlcb_node, &ConfigMemHelper_config_data);
   _load_defaults_application(openlcb_node, &ConfigMemHelper_config_data, &consumer_index, &producer_index);
 
   if (!ConfigMemHelper_write(openlcb_node, &ConfigMemHelper_config_data)) {
@@ -218,6 +235,47 @@ bool ConfigMemHelper_reset_and_write_default(openlcb_node_t *openlcb_node) {
 
   _direct_access = false;
   return true;
+}
+
+// From LCC_RPiPico_Booster's, by way of LCC_RPiPico_PixelLights' (LCC_RPiPico_Common/node_backport_plan.md
+// Phase 4). The defaults are built in a zeroed copy on the heap (config_mem_t is about 1.1 KB here) and
+// only the bytes from address on are written; the RAM copy is left as it was (setup() reads the NVM into
+// it next). The fields after the CDI's part get what the defaults give them: zeros, as after 'i'.
+bool ConfigMemHelper_write_defaults_from(openlcb_node_t *openlcb_node, uint32_t address) {
+
+  if (!openlcb_node || address >= sizeof(config_mem_t)) {
+    return false;
+  }
+
+  config_mem_t *defaults = (config_mem_t *)malloc(sizeof(config_mem_t));
+  if (!defaults) {
+    return false;
+  }
+  memset(defaults, 0, sizeof(config_mem_t));
+  _load_defaults(openlcb_node, defaults);
+
+  configuration_memory_buffer_t temp_buffer;
+  const uint8_t *src = (const uint8_t *)defaults + address;
+  uint32_t bytes_remaining = sizeof(config_mem_t) - address;
+  bool ok = true;
+
+  _direct_access = true;
+
+  while (bytes_remaining > 0) {
+    uint16_t chunk_size = (bytes_remaining > LEN_DATAGRAM_MAX_PAYLOAD) ? LEN_DATAGRAM_MAX_PAYLOAD : bytes_remaining;
+    memcpy(temp_buffer, src, chunk_size);
+    if (ConfigMemHelper_config_mem_write(openlcb_node, address, chunk_size, &temp_buffer) != chunk_size) {
+      ok = false;
+      break;
+    }
+    address += chunk_size;
+    src += chunk_size;
+    bytes_remaining -= chunk_size;
+  }
+
+  _direct_access = false;
+  free(defaults);
+  return ok;
 }
 
 /**

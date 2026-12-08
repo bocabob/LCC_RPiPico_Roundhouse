@@ -72,6 +72,10 @@ typedef struct{
   
 // modify as desired
 // data not used by CDI 
+  // Settings appended to CDI.xml go in attributes, at its end (or in a new segment struct after it),
+  // before the fields below: those are this node's own, not in the CDI, so they move up.
+  // BoardSettings.h's EEPROM_APPENDED_ADDR is then the first appended setting's offset, and
+  // ConfigMemHelper_write_defaults_from() writes the fields below with the new settings' defaults.
   event_status_enum consumer_status[2+2*MAX_DOORS+4]; // Array to hold the state of each event (on/off/unknown) for the events defined in the configuration (PAIRED-EVENT EXPERIMENT v2: 2 consumer slots per door)
   event_status_enum producer_status[MAX_DOORS]; // Array to hold the door open/closed state for each door (one entry per door)
   LightAddress Lights[NumOfLights];
@@ -99,6 +103,10 @@ extern bool ConfigMemHelper_write(openlcb_node_t *openlcb_node, config_mem_t *co
 
 // Loads the default values for the NVM into the structure and writes them to the NVM; the two are in sync when it returns.
 extern bool ConfigMemHelper_reset_and_write_default(openlcb_node_t *openlcb_node);
+
+// Writes the CDI's defaults to the NVM from address to the end of config_mem_t, and leaves every byte
+// before it: for a layout change that only appended elements (the .ino's EEPROM_VERSION check).
+extern bool ConfigMemHelper_write_defaults_from(openlcb_node_t *openlcb_node, uint32_t address);
 
 // Sets all Configuration Memory to the default 0xFF that a newly programmed device would have
 extern void ConfigMemHelper_reset_config_mem(void);
