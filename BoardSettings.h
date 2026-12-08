@@ -196,4 +196,8 @@ const uint8_t PixelPin = NeoPixel_PinA;  // pin for the data line
 //  The LED will alternative on/off for these durations.
 #define FREQUENCY 100
 
+// The hardware watchdog (node_watchdog.h): the board resets this long after either core's loop was
+// last seen running. 0 turns it off; otherwise 1500-8000 ms. 3 s, as the CommandStation and the Booster.
+#define NODE_WATCHDOG_TIMEOUT_MS 3000
+
 #endif
