@@ -89,9 +89,13 @@ void RPiPicoCanDriver_setup(void) {
   settings.mDriverTransmitFIFOSize = 10;
 
 #ifndef LOG_SETUP
-  can.begin(settings, [] {
+  const uint32_t beginError = can.begin(settings, [] {
     can.isr();
   });
+  if (beginError != 0) {   // always said: a silent failure here looks like a quiet bus
+    Serial.print("*** CAN: the MCP2517 did not start, ACAN2517 error 0x");
+    Serial.println(beginError, HEX);
+  }
 #endif
 
 #ifdef LOG_SETUP  // Uncomment the define above to enable
@@ -161,6 +165,27 @@ bool RPiPicoCanDriver_is_can_tx_buffer_clear(void) {
   return true;
 }
 
+// A frame leaves only when another node acknowledges it. With none on the bus (no cable, or every
+// other node off or rebooting), nothing leaves, the MCP2517's FIFO and the driver's buffer fill, and
+// tryToSend() fails from then on. OpenLcbCLib (CanTxStatemachine_send_openlcb_message()) waits, without
+// a limit, for the rest of a message whose first frame went out, so loop() stops for good (found on
+// LCC_RPiPico_Booster's int_v1 with no LCC cable, 2026-11-17, where its watchdog then reset the board
+// every 3 s; brought here 2026-12-08 from LCC_RPiPico_PixelLights, node_backport_plan.md Phase 1). So the
+// frames are dropped (reported as sent) until one is taken again, once nothing has gone for
+// CAN_TX_STALL_MS and the MCP2517 says no node acknowledges (CiTREC: TXBP, error-passive, or TXBO,
+// bus-off); or once nothing has gone for CAN_TX_GIVE_UP_MS whatever it says (a controller that never
+// started). A busy bus drains in a few ms and keeps its error counter low, so it only waits. Nobody
+// is there to hear the dropped frames; a node that joins later asks for what it needs.
+#define CAN_TX_STALL_MS     100
+#define CAN_TX_GIVE_UP_MS  1000   // well inside a 3 s hardware watchdog
+#define CAN_TREC_TXBP      (1UL << 20)
+#define CAN_TREC_TXBO      (1UL << 21)
+
+static bool     _tx_dropping   = false;
+static uint32_t _tx_fail_since = 0;     // millis() of the first failure in a run; 0: none
+static uint32_t _tx_fail_last  = 0;     // millis() of the latest failure: a long gap starts a new run
+static uint32_t _tx_dropped    = 0;
+
 bool RPiPicoCanDriver_transmit_raw_can_frame(can_msg_t *msg) {
 
   CANMessage frame;
@@ -173,7 +198,46 @@ bool RPiPicoCanDriver_transmit_raw_can_frame(can_msg_t *msg) {
     frame.data[i] = msg->payload[i];
   }
 
-  return can.tryToSend(frame);
+  if (can.tryToSend(frame)) {
+
+    if (_tx_dropping) {
+      Serial.print("CAN: frames leaving again (");
+      Serial.print(_tx_dropped);
+      Serial.println(" dropped while no node took them)");
+    }
+    _tx_dropping = false;
+    _tx_fail_since = 0;
+    _tx_dropped = 0;
+    return true;
+  }
+
+  if (!_tx_dropping) {
+
+    uint32_t now = millis();
+    if (_tx_fail_since == 0 || now - _tx_fail_last > CAN_TX_STALL_MS) {
+      _tx_fail_since = now ? now : 1;   // a new run: the last try was long ago, so it says nothing
+    }
+    _tx_fail_last = now;
+    uint32_t stalled = now - _tx_fail_since;
+    if (stalled < CAN_TX_STALL_MS) {
+      return false;   // the library tries again
+    }
+    if (stalled < CAN_TX_GIVE_UP_MS && (can.errorCounters() & (CAN_TREC_TXBP | CAN_TREC_TXBO)) == 0) {
+      return false;   // stalled, but frames are acknowledged: a busy bus
+    }
+    _tx_dropping = true;
+    Serial.print("CAN: nothing has left for ");
+    Serial.print(stalled);
+    Serial.println(" ms (no other node on the bus?): frames are dropped until one is taken");
+  }
+
+  _tx_dropped++;
+  return true;
+}
+
+bool RPiPicoCanDriver_tx_dropping(void) {
+
+  return _tx_dropping;
 }
 
 void RPiPicoCanDriver_pause_can_rx(void) {
