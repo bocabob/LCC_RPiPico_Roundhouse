@@ -67,10 +67,26 @@ void RPiPicoCanDriver_setup(void) {
   MCP2517_SPI.setMOSI (MCP2517_SDI) ;
   MCP2517_SPI.setMISO (MCP2517_SDO) ;
   MCP2517_SPI.setSCK (MCP2517_SCK) ;
-//--- Begin SPI
-  MCP2517_SPI.begin(true);
+//--- Begin SPI — use false (manual CS) so MCP2517_CS stays plain GPIO until ACAN2517 takes it
+//    (true would also hand the SPI port's default CS pin, GP17, to the SPI block)
+  MCP2517_SPI.begin(false);
+
+//--- Pre-reset: send MCP2517 SPI reset (0x0000) so the chip is guaranteed in
+//    Configuration Mode before can.begin() polls for it.  Without this, a USB
+//    re-flash without a full power cycle can leave the chip in Normal Mode and
+//    cause a kRequestedConfigurationModeTimeOut (error 0x1).
+  pinMode(MCP2517_CS, OUTPUT);
+  digitalWrite(MCP2517_CS, HIGH);
+  MCP2517_SPI.beginTransaction(SPISettings(800000, MSBFIRST, SPI_MODE0));
+  digitalWrite(MCP2517_CS, LOW);
+  MCP2517_SPI.transfer16(0x0000);          // MCP2517FD SPI reset instruction
+  digitalWrite(MCP2517_CS, HIGH);
+  MCP2517_SPI.endTransaction();
+  delay(10);                               // post-reset stabilisation (generous margin)
+
   // Setup for 125kHz
   ACAN2517Settings settings(ACAN2517Settings::OSC_40MHz, 125UL * 1000UL);
+  settings.mDriverTransmitFIFOSize = 10;
 
 #ifndef LOG_SETUP
   can.begin(settings, [] {
