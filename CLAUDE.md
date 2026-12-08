@@ -9,8 +9,9 @@ See [../LCC_RPiPico_Common/LCC_NODE_STANDARD.md](../LCC_RPiPico_Common/LCC_NODE_
 - **IDE**: Arduino IDE (primary) or VSCode with Arduino extension
 - **Board**: Raspberry Pi Pico 2 (`rp2040:rp2040:rpipico2`) using [Philhower's RP2040 package](https://github.com/earlephilhower/arduino-pico#installation) — NOT the Mbed package
 - **C++ Standard**: gnu++17
-- **Build config**: [sketch.yaml](sketch.yaml) (4MB flash, optimization: small)
-- **Board family/revision**: `NODE` family (`LCC_BOARD_NODE_V*` in `ProjectConfig.h`) — currently built against v2.5–v2.8; no `STEPPER`/legacy concerns apply to this project
+- **Build config**: [sketch.yaml](sketch.yaml) (4MB flash, optimization: small). In the IDE, Tools > Flash Size must be "4MB (Sketch: 2MB, FS: 2MB)": `node_firmware.cpp` stops the build otherwise (§10.1)
+- **Board family/revision**: `NODE` family — `LCC_BOARD_NODE_V30` (the generic v3.0 Node board) is current (`ProjectConfig.h`); v2.5–v2.8 supported; no `STEPPER`/legacy concerns apply to this project
+- **Node Standard revision**: 33 (`StandardVersion.h`); SNIP software version 33.1 (§7.3). `CDI.xml`'s `<softwareVersion>` mirrors it, so a new patch or revision changes both and regenerates `_cdi_data[]`
 
 Required libraries (install via Arduino Library Manager):
 - `ACAN2517` by Pierre Molinaro — CAN transceiver (MCP2517/18)
@@ -20,10 +21,11 @@ Required libraries (install via Arduino Library Manager):
 - `NeoPixelConnect` — NeoPixel strip control (used in TTcomms.cpp)
 - `NeoPixelBus` — NeoPixel type definitions (used in TTvariables.h)
 - `LibPrintf` — `printf()` support over Serial
-- `Wire`, `SPI` — built into Arduino core
+- `Wire`, `SPI` — built into Arduino core; the firmware upgrade uses the core's `LittleFS` and `PicoOTA`
 
 There are no automated tests. Manual testing uses serial console commands in `loop()`:
 - `clear` (NVM to 0x00) and `erase` (factory reset): whole words, confirmed with `'Y'` and followed by a reboot (`LCC_NODE_STANDARD.md` §11, Rev 32); `'i'` reset to CDI defaults, `'p'` toggle message logging, `'m'` toggle config memory logging, `'t'` print fast clock time, `'q'` query fast clock
+- `'f'` the firmware image's identity and CRC-32 and the upgrade's state; `'w'` the watchdog's state and the longest turn of each loop; `'W0'`/`'W1'` stop `loop()`/`loop1()` on purpose to test the watchdog
 
 ## Architecture
 
@@ -45,16 +47,22 @@ Core synchronization: `setup1()` delays 1 second then sets `setup1Complete = tru
 | [Roundhouse.cpp](Roundhouse.cpp) | PCA9685 servo control, door open/close, GPIO lights, servo polling loop |
 | [TTcomms.cpp](TTcomms.cpp) | NeoPixel strip control (on/off/toggle/dimmer) |
 | [callbacks.cpp](callbacks.cpp) | OpenLCB event handlers (consumed/produced), 100ms timer, CAN rx/tx |
-| [config_mem_helper.cpp](config_mem_helper.cpp) | I2C EEPROM config storage, CDI-driven memory map |
+| [config_mem_helper.cpp](config_mem_helper.cpp) | I2C EEPROM config storage, CDI-driven memory map; `static_assert`s `config_mem_t` against `cdi_layout.h` |
+| [cdi_layout.h](cdi_layout.h) | Generated from `CDI.xml` by `cdi_to_c_array.py --layout`; never edited by hand |
+| [node_firmware.cpp](node_firmware.cpp) | Firmware upgrade over LCC (§10.1): image checks, identity marker, console `f` |
+| [node_watchdog.cpp](node_watchdog.cpp) | Hardware watchdog over both loops (§8.1), console `w`/`W0`/`W1` |
+| [src/pico/rpi_pico_can_drivers.cpp](src/pico/rpi_pico_can_drivers.cpp) | This node's CAN driver (§10.2): the controller reset, a TX FIFO of 10, frames dropped when no node acknowledges; not vendored library code |
 | [BoardSettings.h](BoardSettings.h) | All hardware pin and address definitions |
 | [TTvariables.h](TTvariables.h) | Shared type definitions (`ServoAddress`, `LightAddress`, `npStrings`, `npHead`) |
 
 ### Configuration Memory
 
-Config is stored in external I2C EEPROM using a CDI (XML)-generated memory map:
-- [Documentation/config_mem_map.h](Documentation/config_mem_map.h) — auto-generated layout (do not hand-edit)
-- [Documentation/config_mem_reset.c](Documentation/config_mem_reset.c) — auto-generated defaults
-- [Documentation/openlcb-config-2026-01-30.xml](Documentation/openlcb-config-2026-01-30.xml) — CDI descriptor
+Config is stored in external I2C EEPROM, laid out by [CDI.xml](CDI.xml), the one source of the layout (§7, Rev 33):
+- **A `CDI.xml` change regenerates two files** with `cdi_to_c_array.py`: `_cdi_data[]` in `openlcb_user_config.c` (splice the rows) and [cdi_layout.h](cdi_layout.h) (written whole). Change `config_mem_t` to match: the `static_assert`s in `config_mem_helper.cpp` stop the build until struct and CDI agree. CDI.xml's third segment (doors and lights) has no `<name>`, so it is `CDI_SEGMENT_2_*` there.
+- **The CDI's part ends at 804** (`CDI_SPACE_253_END`). After it, `config_mem_t` keeps the node's own state: `consumer_status[]`, `producer_status[]`, `Lights[]`, `Servos[]` (each door's saved status and position) and `MemVersion`.
+- **Bump `EEPROM_VERSION`** (`BoardSettings.h`) with a layout change. For a change that only appends settings at the end, `EEPROM_VERSION_APPENDED_FROM`/`EEPROM_APPENDED_ADDR` keep the configuration (§7.1); the fields after the CDI's part then move up and get the defaults.
+- **The defaults leave `Servos[]` at zero**, which `setServoDefaults()` reads as a valid "closed" state at position 0, not as "not initialised" (the other branch, which would close each door at its `servo_min`). That holds after a fresh chip, a version change, `'i'`, and appended settings alike (node_backport_plan.md, Roundhouse).
+- The `Documentation/` files this section used to name (`config_mem_map.h`, `config_mem_reset.c`, a dated CDI) were never in this repo; Rev 33 replaced them with the check above.
 
 Config structures use `#pragma pack(push, 1)` for exact memory layout.
 
@@ -91,4 +99,6 @@ commands.
 - **Servo stop flag pattern**: Core 1 sets `_pending_door_pcer[i] = true` when servo `i` transitions to stopped. Core 0 reads and clears that flag in `Roundhouse_send_pending_door_pcers()` (called from the 100ms timer), keeping LCC event traffic on Core 0.
 - **`_commandedDir[]` convention**: `-1` = initial boot move (skip NVM write); `0` = close; `1` = open
 - **Deferred EEPROM writes**: direct EEPROM writes from the event callback block Core 0 for 200–500ms, stalling CAN bus processing. All state changes set `_config_dirty = true`; the 100ms timer flushes to EEPROM after a 3-second quiet period.
-- The OpenLCB stack lives entirely in `src/openlcb/` and `src/drivers/canbus/` — this is the MustangPeak OpenLcbClib C library; do not modify files under `src/`.
+- **Vendored OpenLcbCLib** (`src/openlcb/`, `src/drivers/canbus/`, upstream `76957356`): don't change it to suit this node; a genuine library error is the one exception, under §10's rules (minimal, marked, ledger in `upstream_fixes/README.md`, sent upstream when the user says so). `src/pico/` is this node's own driver code.
+- **The watchdog resets the board 3 s after either loop stops** (§8.1). Anything new that stays in one turn of `loop()` or `loop1()` for over a second must call `NodeWatchdog_feed()` as it goes; the direct EEPROM accesses in `config_mem_helper.cpp` already do (each pauses 10 ms before and after, so the wipes take over 10 s). Console `w` shows the longest turn of each loop.
+- **Firmware upgrade:** `NodeFirmware_hold()` is the default no-op here; the doors and the lights keep working during an upgrade. The image's identity marker comes from `NODE_SNIP_MANUFACTURER`/`NODE_SNIP_MODEL` (`openlcb_user_config.h`) and the board selection, so a build that changes either is refused over LCC by a node still running the build before it: load that one over USB.
