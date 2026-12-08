@@ -20,10 +20,35 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
+#include "cdi_layout.h"
+
+// config_mem_t against CDI.xml (node_backport_plan.md Phase 5, 2026-12-08, as LCC_RPiPico_PixelLights').
+// cdi_layout.h is generated from CDI.xml (LCC_RPiPico_Common/cdi_to_c_array.py --layout): each segment's
+// member must start and end where the CDI's segment does, the elements each where the CDI puts them, and
+// this node's own fields (not in the CDI) right after the CDI's last segment. A struct that drifts from the
+// CDI, or a CDI.xml changed without regenerating cdi_layout.h and the struct, does not compile.
+// The third segment has no <name> in CDI.xml, so cdi_layout.h calls it SEGMENT_2.
+#define _CDI_SEGMENT(member, SEG) \
+  static_assert(offsetof(config_mem_t, member) == SEG##_ADDR, #member ": where CDI.xml's segment starts (cdi_layout.h)"); \
+  static_assert(offsetof(config_mem_t, member) + sizeof(((config_mem_t *)0)->member) == SEG##_END, #member ": where CDI.xml's segment ends (cdi_layout.h)")
+#define _CDI_ELEMENT(member, ADDR) \
+  static_assert(offsetof(config_mem_t, member) == ADDR, #member ": where CDI.xml puts it (cdi_layout.h)")
+
+_CDI_SEGMENT(nodeid, CDI_NODE);
+_CDI_SEGMENT(reset_control, CDI_RESET_CONTROL);
+_CDI_SEGMENT(attributes, CDI_SEGMENT_2);
+_CDI_ELEMENT(attributes.DoorCount, CDI_SEGMENT_2_ACTIVE_DOORS_ADDR);
+_CDI_ELEMENT(attributes.DoorSpeed, CDI_SEGMENT_2_DOOR_SPEED_ADDR);
+_CDI_ELEMENT(attributes.OpenAll, CDI_SEGMENT_2_OPEN_ALL_DOORS_C_ADDR);
+_CDI_ELEMENT(attributes.CloseAll, CDI_SEGMENT_2_CLOSE_ALL_DOORS_C_ADDR);
+_CDI_ELEMENT(attributes.doors, CDI_SEGMENT_2_BAY_ADDR);
+_CDI_ELEMENT(attributes.ToggleInterior, CDI_SEGMENT_2_LIGHTS_ADDR);
+static_assert(offsetof(config_mem_t, consumer_status) == CDI_SPACE_253_END,
+              "this node's own fields (not in the CDI) follow CDI.xml's last segment (cdi_layout.h): an appended setting goes before them");
 
 #if defined(EEPROM_APPENDED_ADDR)
-static_assert(EEPROM_APPENDED_ADDR > offsetof(config_mem_t, attributes) && EEPROM_APPENDED_ADDR < sizeof(config_mem_t),
-              "BoardSettings.h's EEPROM_APPENDED_ADDR: where this version's appended elements start, after the attributes");
+static_assert(EEPROM_APPENDED_ADDR > CDI_SEGMENT_2_ADDR && EEPROM_APPENDED_ADDR < CDI_SPACE_253_END,
+              "BoardSettings.h's EEPROM_APPENDED_ADDR: where this version's appended settings start, after the attributes (cdi_layout.h)");
 #endif
 
 #include "TTvariables.h"
@@ -347,7 +372,7 @@ bool ConfigMemHelper_write(openlcb_node_t *openlcb_node, config_mem_t *config) {
     return false;
   }
 
-  uint32_t address = NODE_ADDR;  // Starting address from #define
+  uint32_t address = CONFIG_START_ADDR;  // Starting address from #define (as ConfigMemHelper_read())
   uint32_t total_size = sizeof(config_mem_t);
   uint32_t bytes_remaining = total_size;
   uint8_t *src = (uint8_t *)config;
