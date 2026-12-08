@@ -238,7 +238,8 @@ py ../LCC_RPiPico_Common/cdi_to_c_array.py CDI.xml --layout -o cdi_layout.h
 
 The CDI's part of `config_mem_t` ends at 804 (`CDI_SPACE_253_END`). After it the node keeps
 its own state, which no configuration tool sees: the event states, the lights and each door's
-saved status and position.
+saved status and position. Writing the defaults (a fresh chip, a new `EEPROM_VERSION`, `erase`, `i`,
+appended settings) sets each door's state to "not known", so the next boot closes every door.
 
 A change to the layout bumps `EEPROM_VERSION` in `BoardSettings.h`, and the next boot writes the
 defaults over the configuration. A change that only appends settings at the end of the CDI can

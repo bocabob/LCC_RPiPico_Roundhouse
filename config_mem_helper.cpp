@@ -131,6 +131,16 @@ static void _load_defaults_status(openlcb_node_t *openlcb_node, config_mem_t *co
   }
 
 }
+// Each door's saved state (Servos[], after the CDI's part) is -1, "not known": setServoDefaults() then
+// closes the door at its servo_min at the next boot. Zeros would read as a valid "closed" at position 0,
+// the middle of the travel (LCC_RPiPico_Common/node_backport_plan.md, Roundhouse). The first door
+// command saves a real state.
+static void _load_defaults_doors(config_mem_t *config) {
+  for (int d = 0; d < MAX_DOORS; d++) {
+    config->Servos[d].Status = -1;
+  }
+}
+
 static void _load_defaults_application(openlcb_node_t *openlcb_node, config_mem_t *config, uint16_t *consumer_index, uint16_t *producer_index) {
   Set_Application_Values_From_Config(openlcb_node, config);
 }
@@ -237,6 +247,7 @@ static void _load_defaults(openlcb_node_t *openlcb_node, config_mem_t *config) {
   _load_defaults_reset_control(openlcb_node, config, &consumer_index, &producer_index);
   _load_defaults_attributes(openlcb_node, config, &consumer_index, &producer_index);
   _load_defaults_status(openlcb_node, config, &consumer_index, &producer_index);
+  _load_defaults_doors(config);
 }
 
 bool ConfigMemHelper_reset_and_write_default(openlcb_node_t *openlcb_node) {
@@ -265,7 +276,8 @@ bool ConfigMemHelper_reset_and_write_default(openlcb_node_t *openlcb_node) {
 // From LCC_RPiPico_Booster's, by way of LCC_RPiPico_PixelLights' (LCC_RPiPico_Common/node_backport_plan.md
 // Phase 4). The defaults are built in a zeroed copy on the heap (config_mem_t is about 1.1 KB here) and
 // only the bytes from address on are written; the RAM copy is left as it was (setup() reads the NVM into
-// it next). The fields after the CDI's part get what the defaults give them: zeros, as after 'i'.
+// it next). The fields after the CDI's part get the defaults, as after 'i': the event states unknown, and
+// each door's state not known, so the next boot closes the doors (_load_defaults_doors()).
 bool ConfigMemHelper_write_defaults_from(openlcb_node_t *openlcb_node, uint32_t address) {
 
   if (!openlcb_node || address >= sizeof(config_mem_t)) {
